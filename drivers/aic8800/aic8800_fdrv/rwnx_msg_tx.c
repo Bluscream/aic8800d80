@@ -400,7 +400,8 @@ static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
     if (rwnx_hw->usbdev->state == USB_DOWN_ST) {
         rwnx_msg_free(rwnx_hw, msg_params);
 		AICWFDBG(LOGERROR, "%s bus is down\n", __func__);
-        return 0;
+        /* never report success while the confirmation is unset */
+        return cfm ? -ENODEV : 0;
     }
 #endif
 #ifdef AICWF_SDIO_SUPPORT
@@ -439,6 +440,10 @@ static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
     //nonblock = is_non_blocking_msg(msg->id);
     nonblock = 0;//AIDEN
     cmd = rwnx_cmd_malloc();//kzalloc(sizeof(struct rwnx_cmd), nonblock ? GFP_ATOMIC : GFP_KERNEL);
+    if (!cmd) {
+        kfree(msg);
+        return -ENOMEM;
+    }
     cmd->result  = -EINTR;
     cmd->id      = msg->id;
     cmd->reqid   = reqid;
@@ -507,7 +512,8 @@ static int rwnx_send_msg1(struct rwnx_hw *rwnx_hw, const void *msg_params,
     if (rwnx_hw->usbdev->state == USB_DOWN_ST) {
         rwnx_msg_free(rwnx_hw, msg_params);
 		AICWFDBG(LOGERROR, "%s bus is down\n", __func__);
-        return 0;
+        /* never report success while the confirmation is unset */
+        return cfm ? -ENODEV : 0;
     }
 
 
@@ -516,6 +522,10 @@ static int rwnx_send_msg1(struct rwnx_hw *rwnx_hw, const void *msg_params,
     //nonblock = is_non_blocking_msg(msg->id);
 	nonblock = 0;
     cmd = rwnx_cmd_malloc();//kzalloc(sizeof(struct rwnx_cmd), nonblock ? GFP_ATOMIC : GFP_KERNEL);
+    if (!cmd) {
+        kfree(msg);
+        return -ENOMEM;
+    }
     cmd->result  = -EINTR;
     cmd->id      = msg->id;
     cmd->reqid   = reqid;
@@ -4090,7 +4100,7 @@ int rwnx_send_scanu_req(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
 {
     struct scanu_start_req *req = NULL;
     struct scanu_vendor_ie_req *ie_req = NULL;
-    struct mm_add_if_cfm add_if_cfm;
+    struct mm_add_if_cfm add_if_cfm = {0};
     int i;
     uint8_t chan_flags = 0;
     int err;

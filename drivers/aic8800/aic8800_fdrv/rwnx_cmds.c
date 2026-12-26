@@ -301,7 +301,8 @@ static int cmd_mgr_queue(struct rwnx_cmd_mgr *cmd_mgr, struct rwnx_cmd *cmd)
         }
         #else
         unsigned long tout = msecs_to_jiffies(RWNX_80211_CMD_TIMEOUT_MS/*AIDEN workaround* cmd_mgr->queue_sz*/);
-        if (!wait_for_completion_killable_timeout(&cmd->complete, tout)) {
+        long left = wait_for_completion_killable_timeout(&cmd->complete, tout);
+        if (!left) {
             printk(KERN_CRIT"%s cmd timed-out cmd_mgr->queue_sz:%d\n", __func__,cmd_mgr->queue_sz);
         #ifdef AICWF_SDIO_SUPPORT
             ret = aicwf_sdio_writeb(sdiodev, SDIOWIFI_WAKEUP_REG, 2);
@@ -317,9 +318,13 @@ static int cmd_mgr_queue(struct rwnx_cmd_mgr *cmd_mgr, struct rwnx_cmd *cmd)
         }
 		else{
 			spin_lock_bh(&cmd_mgr->lock);
+			/* killed before the confirmation: its buffer was never filled */
+			if (left < 0 && cmd->e2a_msg && !(cmd->flags & RWNX_CMD_FLAG_DONE))
+				ret = -EINTR;
             cmd_unqueue(cmd_mgr, cmd);
 			spin_unlock_bh(&cmd_mgr->lock);
-			rwnx_cmd_free(cmd);//kfree(cmd);AIDEN
+			if (!ret) /* on error the caller frees cmd */
+				rwnx_cmd_free(cmd);//kfree(cmd);AIDEN
             if(!list_empty(&cmd_mgr->cmds) && usbdev->state == USB_UP_ST)
                 WAKE_CMD_WORK(cmd_mgr);
 		}

@@ -74,12 +74,15 @@ static inline int rwnx_rx_chan_pre_switch_ind(struct rwnx_hw *rwnx_hw,
     REG_SW_SET_PROFILING_CHAN(rwnx_hw, SW_PROF_CHAN_CTXT_PSWTCH_BIT);
 
 #ifdef CONFIG_RWNX_FULLMAC
+    /* cb_lock protects the vif and station lists walked here */
+    spin_lock_bh(&rwnx_hw->cb_lock);
     list_for_each_entry(rwnx_vif, &rwnx_hw->vifs, list) {
         if (rwnx_vif->up && rwnx_vif->ch_index == chan_idx) {
 			AICWFDBG(LOGDEBUG, "rwnx_txq_vif_stop\r\n");
             rwnx_txq_vif_stop(rwnx_vif, RWNX_TXQ_STOP_CHAN, rwnx_hw);
         }
     }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 #endif /* CONFIG_RWNX_FULLMAC */
 
     REG_SW_CLEAR_PROFILING_CHAN(rwnx_hw, SW_PROF_CHAN_CTXT_PSWTCH_BIT);
@@ -103,18 +106,22 @@ static inline int rwnx_rx_chan_switch_ind(struct rwnx_hw *rwnx_hw,
 #ifdef CONFIG_RWNX_FULLMAC
     if (roc_tdls) {
         u8 vif_index = ((struct mm_channel_switch_ind *)msg->param)->vif_index;
+        spin_lock_bh(&rwnx_hw->cb_lock);
         list_for_each_entry(rwnx_vif, &rwnx_hw->vifs, list) {
             if (rwnx_vif->vif_index == vif_index) {
                 rwnx_vif->roc_tdls = true;
                 rwnx_txq_tdls_sta_start(rwnx_vif, RWNX_TXQ_STOP_CHAN, rwnx_hw);
             }
         }
+        spin_unlock_bh(&rwnx_hw->cb_lock);
     } else if (!roc) {
+        spin_lock_bh(&rwnx_hw->cb_lock);
         list_for_each_entry(rwnx_vif, &rwnx_hw->vifs, list) {
             if (rwnx_vif->up && rwnx_vif->ch_index == chan_idx) {
                 rwnx_txq_vif_start(rwnx_vif, RWNX_TXQ_STOP_CHAN, rwnx_hw);
             }
         }
+        spin_unlock_bh(&rwnx_hw->cb_lock);
     } else {
         /* Retrieve the allocated RoC element */
         struct rwnx_roc_elem *roc_elem = rwnx_hw->roc_elem;
@@ -286,6 +293,10 @@ static inline int rwnx_rx_p2p_vif_ps_change_ind(struct rwnx_hw *rwnx_hw,
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
 #ifdef CONFIG_RWNX_FULLMAC
+    if (vif_idx >= ARRAY_SIZE(rwnx_hw->vif_table))
+        return 0;
+
+    spin_lock_bh(&rwnx_hw->cb_lock);
     vif_entry = rwnx_hw->vif_table[vif_idx];
 
     if (vif_entry) {
@@ -311,6 +322,9 @@ found_vif:
 #endif /* CONFIG_RWNX_FULLMAC */
 
 exit:
+#ifdef CONFIG_RWNX_FULLMAC
+    spin_unlock_bh(&rwnx_hw->cb_lock);
+#endif
     return 0;
 }
 
@@ -459,6 +473,7 @@ static inline int rwnx_rx_csa_counter_ind(struct rwnx_hw *rwnx_hw,
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
+    spin_lock_bh(&rwnx_hw->cb_lock);
     // Look for VIF entry
     list_for_each_entry(vif, &rwnx_hw->vifs, list) {
         if (vif->vif_index == ind->vif_index) {
@@ -469,13 +484,17 @@ static inline int rwnx_rx_csa_counter_ind(struct rwnx_hw *rwnx_hw,
 
     if (found) {
 #ifdef CONFIG_RWNX_FULLMAC
-        if (vif->ap.csa)
+        if (RWNX_VIF_TYPE(vif) != NL80211_IFTYPE_AP &&
+            RWNX_VIF_TYPE(vif) != NL80211_IFTYPE_P2P_GO)
+            netdev_err(vif->ndev, "CSA counter update on a non-AP interface");
+        else if (vif->ap.csa)
             vif->ap.csa->count = ind->csa_count;
         else
             netdev_err(vif->ndev, "CSA counter update but no active CSA");
 
 #endif
     }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 
     return 0;
 }
@@ -491,6 +510,7 @@ static inline int rwnx_rx_csa_finish_ind(struct rwnx_hw *rwnx_hw,
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
+    spin_lock_bh(&rwnx_hw->cb_lock);
     // Look for VIF entry
     list_for_each_entry(vif, &rwnx_hw->vifs, list) {
         if (vif->vif_index == ind->vif_index) {
@@ -520,6 +540,7 @@ static inline int rwnx_rx_csa_finish_ind(struct rwnx_hw *rwnx_hw,
             }
         }
     }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 
     return 0;
 }
@@ -534,6 +555,7 @@ static inline int rwnx_rx_csa_traffic_ind(struct rwnx_hw *rwnx_hw,
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
+    spin_lock_bh(&rwnx_hw->cb_lock);
     // Look for VIF entry
     list_for_each_entry(vif, &rwnx_hw->vifs, list) {
         if (vif->vif_index == ind->vif_index) {
@@ -548,6 +570,7 @@ static inline int rwnx_rx_csa_traffic_ind(struct rwnx_hw *rwnx_hw,
         else
             rwnx_txq_vif_stop(vif, RWNX_TXQ_STOP_CSA, rwnx_hw);
     }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 
     return 0;
 }
@@ -561,18 +584,20 @@ static inline int rwnx_rx_ps_change_ind(struct rwnx_hw *rwnx_hw,
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
-#if 1//2022-01-15 add for rwnx_hw->vif_table[sta->vif_idx] if null when rwnx_close
-	if (!rwnx_hw->vif_table[sta->vif_idx]){
-        wiphy_err(rwnx_hw->wiphy, "rwnx_hw->vif_table[sta->vif_idx] is null\n");	
-		return 0;
-	}
-#endif
-
     if (ind->sta_idx >= (NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX)) {
         wiphy_err(rwnx_hw->wiphy, "Invalid sta index reported by fw %d\n",
                   ind->sta_idx);
         return 1;
     }
+
+    spin_lock_bh(&rwnx_hw->cb_lock);
+#if 1//2022-01-15 add for rwnx_hw->vif_table[sta->vif_idx] if null when rwnx_close
+	if (!rwnx_hw->vif_table[sta->vif_idx]){
+        spin_unlock_bh(&rwnx_hw->cb_lock);
+        wiphy_err(rwnx_hw->wiphy, "rwnx_hw->vif_table[sta->vif_idx] is null\n");	
+		return 0;
+	}
+#endif
 
     netdev_dbg(rwnx_hw->vif_table[sta->vif_idx]->ndev,
                "Sta %d, change PS mode to %s", sta->sta_idx,
@@ -586,6 +611,7 @@ static inline int rwnx_rx_ps_change_ind(struct rwnx_hw *rwnx_hw,
         netdev_err(rwnx_hw->vif_table[sta->vif_idx]->ndev,
                    "Ignore PS mode change on invalid sta\n");
     }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 	
 
     return 0;
@@ -601,11 +627,18 @@ static inline int rwnx_rx_traffic_req_ind(struct rwnx_hw *rwnx_hw,
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
-    netdev_dbg(rwnx_hw->vif_table[sta->vif_idx]->ndev,
-               "Sta %d, asked for %d pkt", sta->sta_idx, ind->pkt_cnt);
+    if (ind->sta_idx >= (NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX))
+        return 1;
 
-    rwnx_ps_bh_traffic_req(rwnx_hw, sta, ind->pkt_cnt,
-                           ind->uapsd ? UAPSD_ID : LEGACY_PS_ID);
+    spin_lock_bh(&rwnx_hw->cb_lock);
+    if (sta->valid && rwnx_hw->vif_table[sta->vif_idx]) {
+        netdev_dbg(rwnx_hw->vif_table[sta->vif_idx]->ndev,
+                   "Sta %d, asked for %d pkt", sta->sta_idx, ind->pkt_cnt);
+
+        rwnx_ps_bh_traffic_req(rwnx_hw, sta, ind->pkt_cnt,
+                               ind->uapsd ? UAPSD_ID : LEGACY_PS_ID);
+    }
+    spin_unlock_bh(&rwnx_hw->cb_lock);
 
     return 0;
 }
@@ -849,9 +882,13 @@ static inline int rwnx_rx_me_tkip_mic_failure_ind(struct rwnx_hw *rwnx_hw,
 {
     struct me_tkip_mic_failure_ind *ind = (struct me_tkip_mic_failure_ind *)msg->param;
     struct rwnx_vif *rwnx_vif = rwnx_hw->vif_table[ind->vif_idx];
-    struct net_device *dev = rwnx_vif->ndev;
+    struct net_device *dev;
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+    if (!rwnx_vif)
+        return 0;
+    dev = rwnx_vif->ndev;
 
     cfg80211_michael_mic_failure(dev, (u8 *)&ind->addr, (ind->ga?NL80211_KEYTYPE_GROUP:
                                  NL80211_KEYTYPE_PAIRWISE), ind->keyid,
@@ -932,6 +969,10 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
 		AICWFDBG(LOGERROR, "%s rwnx_vif is null \r\n", __func__);
 		return 0;
 	}
+	/* late indication for an interface that has changed type */
+	if (RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_STATION &&
+		RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_P2P_CLIENT)
+		return 0;
 	dev = rwnx_vif->ndev;
     wdev = dev->ieee80211_ptr;
 
@@ -1197,6 +1238,16 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 
     //RWNX_DBG(RWNX_FN_ENTRY_STR);
     AICWFDBG(LOGINFO, "%s reason code:%d \r\n", __func__, ind->reason_code);
+    if(!rwnx_vif){
+		AICWFDBG(LOGERROR, "%s rwnx_vif is null \r\n", __func__);
+        return 0;
+    }
+    /* sta and ap share a union: a late indication must not touch an AP */
+    if (RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_STATION &&
+        RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_P2P_CLIENT) {
+		AICWFDBG(LOGERROR, "%s not a station, drop disconnect ind\r\n", __func__);
+        return 0;
+    }
 	if((int)atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_DISCONNECTED){
 		AICWFDBG(LOGINFO, "%s, is already disconnected, drop disconnect ind", __func__);
 		return 0;
@@ -1204,11 +1255,6 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 
     dhcped = 0;
 
-    if(!rwnx_vif){
-		AICWFDBG(LOGERROR, "%s rwnx_vif is null \r\n", __func__);
-		//atomic_set(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_DISCONNECTED);
-        return 0;
-    }
     dev = rwnx_vif->ndev;
 	if (rwnx_vif->sta.is_roam == false) {
 		rwnx_cfg80211_unlink_bss(rwnx_hw, rwnx_vif);
@@ -1217,7 +1263,8 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 	}
 
 #ifdef CONFIG_DEBUG_FS
-	rwnx_dbgfs_unregister_rc_stat(rwnx_hw, rwnx_vif->sta.ap);
+	if (rwnx_vif->sta.ap)
+		rwnx_dbgfs_unregister_rc_stat(rwnx_hw, rwnx_vif->sta.ap);
 #endif
 
 #ifdef CONFIG_BR_SUPPORT
@@ -1240,7 +1287,8 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 
 #ifdef CONFIG_RWNX_BFMER
     /* Disable Beamformer if supported */
-    rwnx_bfmer_report_del(rwnx_hw, rwnx_vif->sta.ap);
+    if (rwnx_vif->sta.ap)
+        rwnx_bfmer_report_del(rwnx_hw, rwnx_vif->sta.ap);
 #endif //(CONFIG_RWNX_BFMER)
 
 #ifdef AICWF_RX_REORDER
@@ -1263,16 +1311,16 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
             }
         }
     }
-    else if((rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO))
-        BUG();//should be not here: del_sta function
 #endif
 
-    rwnx_txq_sta_deinit(rwnx_hw, rwnx_vif->sta.ap);
+    if (rwnx_vif->sta.ap)
+        rwnx_txq_sta_deinit(rwnx_hw, rwnx_vif->sta.ap);
     rwnx_txq_tdls_vif_deinit(rwnx_vif);
     #if 0
     rwnx_dbgfs_unregister_rc_stat(rwnx_hw, rwnx_vif->sta.ap);
     #endif
-    rwnx_vif->sta.ap->valid = false;
+    if (rwnx_vif->sta.ap)
+        rwnx_vif->sta.ap->valid = false;
     rwnx_vif->sta.ap = NULL;
     rwnx_external_auth_disable(rwnx_vif);
     rwnx_chanctx_unlink(rwnx_vif);
@@ -1293,13 +1341,18 @@ static inline int rwnx_rx_sm_external_auth_required_ind(struct rwnx_hw *rwnx_hw,
         (struct sm_external_auth_required_ind *)msg->param;
     struct rwnx_vif *rwnx_vif = rwnx_hw->vif_table[ind->vif_idx];
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0) || defined(CONFIG_WPA3_FOR_OLD_KERNEL)
-    struct net_device *dev = rwnx_vif->ndev;
+    struct net_device *dev;
     struct cfg80211_external_auth_params params;
 	int ret = 0;
-	struct wireless_dev *wdev = dev->ieee80211_ptr;
+	struct wireless_dev *wdev;
 	int retry_counter = 10;
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+    if (!rwnx_vif)
+        return 0;
+    dev = rwnx_vif->ndev;
+    wdev = dev->ieee80211_ptr;
 
     memset((void*)&params, 0, sizeof(struct cfg80211_external_auth_params));
 
