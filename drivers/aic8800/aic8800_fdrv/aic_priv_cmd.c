@@ -1899,7 +1899,9 @@ int get_cs_info(struct rwnx_vif *vif, u8 *mac_addr, u8 *val)
     memset(&cs_info, 0, sizeof(struct aicwf_cs_info));
     memcpy(cs_info.countrycode, vif->rwnx_hw->wiphy->regd->alpha2, 2);
 
-    if((sta == NULL) && (RWNX_VIF_TYPE(vif) == NL80211_IFTYPE_AP)) {
+    if((sta == NULL) && (RWNX_VIF_TYPE(vif) == NL80211_IFTYPE_AP) &&
+       vif->ch_index < NX_CHAN_CTXT_CNT &&
+       vif->rwnx_hw->chanctx_table[vif->ch_index].chan_def.chan) {
         sta  = &vif->rwnx_hw->sta_table[vif->ap.bcmc_index];
         ctxt = &vif->rwnx_hw->chanctx_table[vif->ch_index];
         sta->center_freq = ctxt->chan_def.chan->center_freq;

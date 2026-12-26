@@ -1335,7 +1335,7 @@ static int rwnx_open(struct net_device *dev)
 {
     struct rwnx_vif *rwnx_vif = netdev_priv(dev);
     struct rwnx_hw *rwnx_hw = rwnx_vif->rwnx_hw;
-    struct mm_add_if_cfm add_if_cfm;
+    struct mm_add_if_cfm add_if_cfm = {0};
     int error = 0;
     int err = 0;
     u8 rwnx_rx_gain = 0x0E;
@@ -1865,12 +1865,6 @@ static void rwnx_netdev_setup(struct net_device *dev)
     dev->hw_features = 0;
 }
 
-#ifndef CONFIG_USE_WIRELESS_EXT
-#ifdef CONFIG_WIRELESS_EXT
-    #include <net/iw_handler.h>
-    struct iw_handler_def aic_handlers_def;
-#endif
-#endif
 
 
 /*********************************************************************
@@ -2050,8 +2044,7 @@ static struct rwnx_vif *rwnx_interface_add(struct rwnx_hw *rwnx_hw,
 	aicwf_set_wireless_ext(ndev, rwnx_hw);
 #else
 #ifdef CONFIG_WIRELESS_EXT
-    memset(&aic_handlers_def, 0,sizeof(struct iw_handler_def));
-    ndev->wireless_handlers = (struct iw_handler_def *)&aic_handlers_def;
+    /* wireless_handlers stays NULL: cfg80211 serves these requests itself */
 #endif
 #endif
 
@@ -2664,7 +2657,7 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
     struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
 #endif
     struct rwnx_vif *vif = netdev_priv(dev);
-    struct mm_add_if_cfm add_if_cfm;
+    struct mm_add_if_cfm add_if_cfm = {0};
     bool_l p2p = false;
     int ret;
 
@@ -3517,7 +3510,8 @@ static int rwnx_cfg80211_external_auth(struct wiphy *wiphy, struct net_device *d
     struct rwnx_vif *rwnx_vif = netdev_priv(dev);
 
 	//printk("%s Enter \r\n");
-    if (!rwnx_vif->sta.external_auth)
+    if (RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_STATION ||
+        !rwnx_vif->sta.external_auth)
         return -EINVAL;
 
     rwnx_external_auth_disable(rwnx_vif);
@@ -4807,7 +4801,7 @@ rwnx_cfg80211_remain_on_channel_(struct wiphy *wiphy,
 #endif
     struct rwnx_roc_elem *roc_elem;
     u64 roc_cookie;
-    struct mm_add_if_cfm add_if_cfm;
+    struct mm_add_if_cfm add_if_cfm = {0};
     struct mm_remain_on_channel_cfm roc_cfm;
     int error;
 
@@ -6767,6 +6761,15 @@ static void rwnx_wdev_unregister(struct rwnx_hw *rwnx_hw)
     struct rwnx_vif *rwnx_vif, *tmp;
 
     rtnl_lock();
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    /* cfg80211 takes the wiphy lock itself while a netdev goes down,
+     * so close them all before taking it here */
+    list_for_each_entry(rwnx_vif, &rwnx_hw->vifs, list) {
+        if (rwnx_vif->ndev)
+            dev_close(rwnx_vif->ndev);
+    }
+    wiphy_lock(rwnx_hw->wiphy);
+#endif
     list_for_each_entry_safe(rwnx_vif, tmp, &rwnx_hw->vifs, list) {
     #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0)
         rwnx_cfg80211_del_iface(rwnx_hw->wiphy, &rwnx_vif->wdev);
@@ -6774,6 +6777,9 @@ static void rwnx_wdev_unregister(struct rwnx_hw *rwnx_hw)
         rwnx_cfg80211_del_iface(rwnx_hw->wiphy, rwnx_vif->ndev);
     #endif
     }
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    wiphy_unlock(rwnx_hw->wiphy);
+#endif
     rtnl_unlock();
 }
 
@@ -9484,6 +9490,9 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
     }
 #endif
     rtnl_lock();
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    wiphy_lock(wiphy);
+#endif
 
     /* Add an initial station interface */
     vif = rwnx_interface_add(rwnx_hw, "wlan%d", NET_NAME_UNKNOWN,
@@ -9495,6 +9504,9 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
                                 NL80211_IFTYPE_MONITOR, NULL);
     #endif
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    wiphy_unlock(wiphy);
+#endif
     rtnl_unlock();
 
     if (!vif) {
@@ -9512,10 +9524,17 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
 #ifdef  CONFIG_USE_P2P0
 
         rtnl_lock();
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    wiphy_lock(wiphy);
+#endif
         /* Add an initial p2p0 interface */
         vif = rwnx_interface_add(rwnx_hw, "p2p%d", NET_NAME_UNKNOWN,
                                     NL80211_IFTYPE_STATION, NULL);
-        vif->is_p2p_vif = 1;
+        if (vif)
+            vif->is_p2p_vif = 1;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    wiphy_unlock(wiphy);
+#endif
         rtnl_unlock();
 
         if (!vif) {
@@ -9673,20 +9692,22 @@ void rwnx_cfg80211_deinit(struct rwnx_hw *rwnx_hw)
 #endif
 
 
+    /* Whoever unlinks an entry frees it. Wait for its timer without the lock,
+     * because the timer callback takes the same lock. */
     spin_lock_bh(&rwnx_hw->defrag_lock);
-    if (!list_empty(&rwnx_hw->defrag_list)) {
-        list_for_each_entry(defrag_ctrl, &rwnx_hw->defrag_list, list) {
-            list_del_init(&defrag_ctrl->list);
-            if (timer_pending(&defrag_ctrl->defrag_timer)) {
+    while (!list_empty(&rwnx_hw->defrag_list)) {
+        defrag_ctrl = list_first_entry(&rwnx_hw->defrag_list,
+                                       struct defrag_ctrl_info, list);
+        list_del_init(&defrag_ctrl->list);
+        spin_unlock_bh(&rwnx_hw->defrag_lock);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
-                timer_delete_sync(&defrag_ctrl->defrag_timer);
+        timer_delete_sync(&defrag_ctrl->defrag_timer);
 #else
-                del_timer_sync(&defrag_ctrl->defrag_timer);
+        del_timer_sync(&defrag_ctrl->defrag_timer);
 #endif
-	    }
-            dev_kfree_skb(defrag_ctrl->skb);
-            kfree(defrag_ctrl);
-        }
+        dev_kfree_skb(defrag_ctrl->skb);
+        kfree(defrag_ctrl);
+        spin_lock_bh(&rwnx_hw->defrag_lock);
     }
     spin_unlock_bh(&rwnx_hw->defrag_lock);
 
