@@ -32,7 +32,7 @@ Copy aic8800d80.spec to rpmbuild/SPECS
 
 ~~~bash
 cd $HOME/rpmbuild/SPECS
-curl -LO -s https://raw.githubusercontent.com/shenmintao/aic8800d80/refs/heads/main/bazzite/aic8800d80.spec
+curl -LO -s https://raw.githubusercontent.com/Bluscream/aic8800d80/refs/heads/legacy-mcu1/bazzite/aic8800d80.spec
 ~~~
 
 Prepare and download required files.

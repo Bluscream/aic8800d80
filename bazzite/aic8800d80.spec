@@ -1,6 +1,6 @@
-%global commit c8327eab5be246d4b517afdba034775f00afa988
+%global commit dd7d4c85c0773b4e561014ea0a8edfa0bd01c750
 %global shortcommit %(echo %{commit} | cut -c1-7)
-%global snapdate 20260924
+%global snapdate 20261226
 %global debug_package %{nil}
 %{!?kver:%global kver %(uname -r)}
 
@@ -13,7 +13,7 @@ Release:        1%{?dist}
 Summary:        AIC8800 USB Wi-Fi, Bluetooth firmware, and ZLP quirk driver
 
 License:        GPL-2.0-only
-URL:            https://github.com/shenmintao/aic8800d80
+URL:            https://github.com/Bluscream/aic8800d80
 Source0:        %{url}/archive/%{commit}/%{name}-%{commit}.tar.gz
 
 BuildRequires:  gcc
@@ -82,6 +82,10 @@ cp -a fw/aic8800* %{buildroot}/usr/lib/firmware/
 /usr/lib/firmware/aic8800*
 
 %changelog
+* Sat Dec 26 2026 Bluscream <bluscream@users.noreply.github.com> - 1:1.0.0^20261226gitdd7d4c8-1
+- Build the Bluscream fork of legacy-mcu1 with fixes for a kernel crash when
+  wireless statistics are read while an AP interface exists, and for locking.
+
 * Thu Sep 24 2026 Shen Mintao <shenmintao@gmail.com> - 1:1.0.0^20260924gitc8327ea-1
 - Version snapshots as 1.0.0^<date>git<commit> with Epoch 1. The previous
   commit-hash versions do not sort in commit order, so rpm could treat a
